@@ -3,12 +3,28 @@
 from __future__ import annotations
 
 import io
+import time
 import unittest
 from contextlib import redirect_stdout
+from typing import Any
 from unittest.mock import patch
 
 from control import UnsupportedError, control
-from discover import AmbiguousDeviceError, DeviceNotFoundError, discover, find
+from discover import (
+    AmbiguousDeviceError,
+    DeviceNotFoundError,
+    HubError,
+    connect,
+    discover,
+    find,
+)
+from ikea_actor import (
+    ACTOR_NAME,
+    IkeaLights,
+    create_actor,
+    run_command,
+    service_filter,
+)
 from interfaces import Hub, Light, Remote
 from mocks import MockHub, MockLight, MockRemote, default_mock_hub, reset_mock_hub
 from status import listen, parse_hub_message, status
@@ -167,6 +183,234 @@ class ConnectMockTest(unittest.TestCase):
             rows = discover()
         self.assertEqual(default_mock_hub().get_lights()[0].attributes.custom_name, "KAJPLATS")
         self.assertTrue(any(row["name"] == "KAJPLATS" for row in rows))
+
+
+class ActorMockTest(unittest.TestCase):
+    def test_actor_fulfils_ikea_lights_interface(self) -> None:
+        actor = create_actor(hub=demo_hub())
+        self.assertIsInstance(actor, IkeaLights)
+
+    def test_on_publishes_snapshot_to_share(self) -> None:
+        hub = MockHub(lights=[MockLight(device_id="1", name="KAJPLATS", is_on=False)])
+        actor = create_actor(hub=hub)
+        actor.on("KAJPLATS")
+        row = actor.share["device"]
+        self.assertTrue(row["on"])
+        self.assertEqual(row["name"], "KAJPLATS")
+        self.assertEqual(row["hue"], 60.0)
+        self.assertEqual(row["brightness"], 80)
+
+    def test_off_toggle_colour_dim_white(self) -> None:
+        hub = MockHub(lights=[MockLight(device_id="1", name="LAMP", is_on=True)])
+        actor = create_actor(hub=hub)
+        actor.off("LAMP")
+        self.assertFalse(actor.share["device"]["on"])
+        actor.toggle("LAMP")
+        self.assertTrue(actor.share["device"]["on"])
+        actor.colour(200, 0.5, "LAMP")
+        self.assertEqual(actor.share["device"]["hue"], 200)
+        self.assertEqual(actor.share["device"]["saturation"], 0.5)
+        actor.dim(40, "LAMP")
+        self.assertEqual(actor.share["device"]["brightness"], 40)
+        actor.white(2700, "nil", "LAMP")
+        self.assertEqual(actor.share["device"]["kelvin"], 2700)
+
+    def test_discover_publishes_device_list(self) -> None:
+        actor = create_actor(hub=demo_hub())
+        actor.discover()
+        names = [row["name"] for row in actor.share["devices"]]
+        self.assertEqual(names, ["KAJPLATS", "STYRBAR", "BILRESA"])
+
+    def test_refresh_publishes_current_state(self) -> None:
+        actor = create_actor(hub=demo_hub())
+        actor.refresh("KAJPLATS")
+        self.assertEqual(actor.share["device"]["kind"], "light")
+        self.assertFalse(actor.share["device"]["on"])
+
+    def test_methods_return_none(self) -> None:
+        hub = MockHub(lights=[MockLight(device_id="1", name="LAMP")])
+        actor = create_actor(hub=hub)
+        self.assertIsNone(actor.on("LAMP"))
+        self.assertIsNone(actor.discover("light"))
+        self.assertIsNone(actor.refresh("LAMP"))
+
+    def test_service_filter_matches_actor_name(self) -> None:
+        filt = service_filter()
+        self.assertEqual(filt.name, ACTOR_NAME)
+        self.assertEqual(filt.protocol, "*")
+
+    def test_run_command_discovers_by_name_and_invokes(self) -> None:
+        calls: list[str] = []
+
+        def handler(lights: IkeaLights) -> None:
+            calls.append(lights.__class__.__name__)
+
+        with (
+            patch("ikea_actor.aiko.do_command") as do_command,
+            patch("ikea_actor.aiko.process.run") as process_run,
+        ):
+            def capture(interface, filt, command_handler, terminate=False):
+                self.assertIs(interface, IkeaLights)
+                self.assertEqual(filt.name, ACTOR_NAME)
+                self.assertTrue(terminate)
+                command_handler(object())
+
+            do_command.side_effect = capture
+            run_command(handler)
+
+        self.assertEqual(calls, ["object"])
+        process_run.assert_called_once_with()
+
+    def test_on_remote_event_publishes_to_share(self) -> None:
+        actor = create_actor(hub=demo_hub())
+        actor._on_remote_event(
+            {
+                "name": "STYRBAR",
+                "type": "remotePressEvent",
+                "click": "singlePress",
+                "id": "remote-styrbar_1",
+            },
+        )
+        self.assertEqual(actor.share["event"]["name"], "STYRBAR")
+        self.assertEqual(actor.share["event"]["click"], "singlePress")
+
+    def test_listen_worker_posts_events_to_share(self) -> None:
+        hub = MockHub(remotes=[MockRemote(device_id="remote-styrbar", name="STYRBAR")])
+        hub.press("remote-styrbar", "singlePress")
+        hub.press("remote-styrbar", "doublePress")
+        actor = create_actor(hub=hub)
+
+        def deliver(_topic: Any, command: str, args: list[Any], **_kwargs: Any) -> None:
+            getattr(actor, command)(*args)
+
+        with patch.object(actor, "_post_message", side_effect=deliver):
+            actor.listen("STYRBAR")
+            for _ in range(50):
+                if not actor.share["listening"] and actor.share["event"] is not None:
+                    break
+                time.sleep(0.02)
+
+        self.assertFalse(actor.share["listening"])
+        self.assertEqual(actor.share["event"]["name"], "STYRBAR")
+        self.assertEqual(actor.share["event"]["click"], "doublePress")
+
+    def test_listen_without_remotes_stays_idle(self) -> None:
+        hub = MockHub(lights=[MockLight(device_id="1", name="LAMP")])
+        actor = create_actor(hub=hub)
+        actor.listen()
+        self.assertFalse(actor.share["listening"])
+        self.assertIsNone(actor.share["event"])
+
+
+class CliActorFlagTest(unittest.TestCase):
+    def test_on_actor_flag_sends_run_command(self) -> None:
+        from click.testing import CliRunner
+
+        from ikea import cli
+
+        with patch("ikea_actor.run_command") as run_command:
+            result = CliRunner().invoke(
+                cli,
+                ["on", "--actor", "--name", "KAJPLATS"],
+            )
+        self.assertEqual(result.exit_code, 0, result.output)
+        run_command.assert_called_once()
+        self.assertIn("sent to ikea_lights", result.output)
+        self.assertIn("KAJPLATS", result.output)
+
+    def test_on_without_actor_flag_stays_local(self) -> None:
+        from click.testing import CliRunner
+
+        from ikea import cli
+
+        with (
+            patch("ikea.warn_if_unreachable"),
+            patch(
+                "ikea.control",
+                return_value={"name": "KAJPLATS", "on": True},
+            ) as control_mock,
+            patch("ikea_actor.run_command") as run_command,
+        ):
+            result = CliRunner().invoke(cli, ["on", "--name", "KAJPLATS"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        run_command.assert_not_called()
+        control_mock.assert_called_once()
+        self.assertIn("On: KAJPLATS", result.output)
+
+    def test_listen_actor_flag_sends_run_command(self) -> None:
+        from click.testing import CliRunner
+
+        from ikea import cli
+
+        with patch("ikea_actor.run_command") as run_command:
+            result = CliRunner().invoke(
+                cli,
+                ["listen", "--actor", "--name", "STYRBAR"],
+            )
+        self.assertEqual(result.exit_code, 0, result.output)
+        run_command.assert_called_once()
+        self.assertIn("sent to ikea_lights", result.output)
+
+    def test_listen_actor_stop_sends_stop_listen(self) -> None:
+        from click.testing import CliRunner
+
+        from ikea import cli
+
+        with patch("ikea_actor.run_command") as run_command:
+            result = CliRunner().invoke(cli, ["listen", "--actor", "--stop"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        run_command.assert_called_once()
+        self.assertIn("Stop listen", result.output)
+
+
+def _live_hub() -> Any:
+    try:
+        hub = connect()
+        hub.get_lights()
+    except HubError as exc:
+        raise unittest.SkipTest("no DIRIGERA credentials") from exc
+    except Exception as exc:
+        raise unittest.SkipTest(
+            f"no DIRIGERA on the local network ({type(exc).__name__})",
+        ) from exc
+    return hub
+
+
+class HubLiveTest(unittest.TestCase):
+    """Real hub. Skipped when DIRIGERA is absent. Does not change lamp state."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.hub = _live_hub()
+        cls.rows = discover(hub=cls.hub)
+        if not cls.rows:
+            raise unittest.SkipTest("DIRIGERA is reachable but has no devices")
+
+    def test_discover_returns_named_devices(self) -> None:
+        for row in self.rows:
+            self.assertIn(row["kind"], ("light", "remote"))
+            self.assertTrue(row["name"])
+            self.assertTrue(row["id"])
+
+    def test_status_matches_discover_row(self) -> None:
+        row = self.rows[0]
+        live = status(name=row["name"], hub=self.hub)
+        self.assertEqual(live["id"], row["id"])
+        self.assertEqual(live["kind"], row["kind"])
+
+    def test_actor_discover_and_refresh(self) -> None:
+        actor = create_actor(hub=self.hub)
+        self.assertIsInstance(actor, IkeaLights)
+        self.assertIsNone(actor.discover())
+        names = [row["name"] for row in actor.share["devices"]]
+        self.assertEqual(names, [row["name"] for row in self.rows])
+        lights = [row for row in self.rows if row["kind"] == "light"]
+        if not lights:
+            self.skipTest("no lights on the hub")
+        target = lights[0]
+        self.assertIsNone(actor.refresh(target["name"]))
+        self.assertEqual(actor.share["device"]["id"], target["id"])
+        self.assertEqual(actor.share["device"]["kind"], "light")
 
 
 if __name__ == "__main__":
