@@ -11,7 +11,7 @@ from control import UnsupportedError, control
 from discover import AmbiguousDeviceError, DeviceNotFoundError, discover, find
 from interfaces import Hub, Light, Remote
 from mocks import MockHub, MockLight, MockRemote, default_mock_hub, reset_mock_hub
-from status import listen, status
+from status import listen, parse_hub_message, status
 
 
 def demo_hub() -> MockHub:
@@ -144,6 +144,17 @@ class StatusListenMockTest(unittest.TestCase):
     def test_listen_rejects_a_light(self) -> None:
         with self.assertRaises(DeviceNotFoundError):
             listen(name="KAJPLATS", hub=demo_hub())
+
+    def test_parse_hub_message_remote_press(self) -> None:
+        names = {"remote-styrbar": "STYRBAR"}
+        payload = (
+            '{"type":"remotePressEvent",'
+            '"data":{"id":"remote-styrbar_1","clickPattern":"singlePress"}}'
+        )
+        event = parse_hub_message(payload, names)
+        self.assertEqual(event["name"], "STYRBAR")
+        self.assertEqual(event["type"], "remotePressEvent")
+        self.assertEqual(event["click"], "singlePress")
 
 
 class ConnectMockTest(unittest.TestCase):
