@@ -413,5 +413,58 @@ class HubLiveTest(unittest.TestCase):
         self.assertEqual(actor.share["device"]["kind"], "light")
 
 
+class PipelineMockTest(unittest.TestCase):
+    def setUp(self) -> None:
+        reset_mock_hub()
+
+    def test_pipeline_on_turns_light_on(self) -> None:
+        from ikea_elements import run_lights_pipeline
+
+        with patch.dict("os.environ", {"IKEA_MOCK": "1"}, clear=False):
+            out = run_lights_pipeline("(action: on name: KAJPLATS)")
+        self.assertEqual(out.get("action"), "on")
+        self.assertEqual(out.get("name"), "KAJPLATS")
+        self.assertTrue(out.get("on"))
+        self.assertTrue(default_mock_hub().get_lights()[0].attributes.is_on)
+
+    def test_pipeline_discover_counts_devices(self) -> None:
+        from ikea_elements import run_lights_pipeline
+
+        with patch.dict("os.environ", {"IKEA_MOCK": "1"}, clear=False):
+            out = run_lights_pipeline("(action: discover)")
+        self.assertEqual(out.get("action"), "discover")
+        self.assertEqual(out.get("device_count"), 3)
+
+    def test_pipeline_cli_invokes_runner(self) -> None:
+        from click.testing import CliRunner
+
+        from ikea import cli
+
+        with patch("ikea_elements.run_lights_pipeline") as run_pipeline:
+            run_pipeline.return_value = {
+                "action": "on",
+                "name": "KAJPLATS",
+                "id": "light-1",
+                "kind": "light",
+                "reachable": True,
+                "on": True,
+                "brightness": 80,
+                "hue": 60.0,
+                "saturation": 1.0,
+                "kelvin": None,
+                "device_count": 1,
+            }
+            result = CliRunner().invoke(
+                cli,
+                ["pipeline", "-fd", "(action: on name: KAJPLATS)"],
+            )
+        self.assertEqual(result.exit_code, 0, result.output)
+        run_pipeline.assert_called_once_with(
+            "(action: on name: KAJPLATS)",
+            mqtt=False,
+        )
+        self.assertIn("KAJPLATS", result.output)
+
+
 if __name__ == "__main__":
     unittest.main()

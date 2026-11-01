@@ -1,0 +1,62 @@
+{
+  "version": 0,
+  "name":    "p_ikea_lights",
+  "runtime": "python",
+
+  "graph": ["(IkeaLight Inspect)"],
+
+  "parameters": {
+    "_create_stream_": "1"
+  },
+
+  "elements": [
+    {
+      "name": "IkeaLight",
+      "input": [],
+      "output": [
+        { "name": "action", "type": "str" },
+        { "name": "name", "type": "str" },
+        { "name": "id", "type": "str" },
+        { "name": "kind", "type": "str" },
+        { "name": "reachable", "type": "bool" },
+        { "name": "on", "type": "bool" },
+        { "name": "brightness", "type": "int" },
+        { "name": "hue", "type": "float" },
+        { "name": "saturation", "type": "float" },
+        { "name": "kelvin", "type": "int" },
+        { "name": "device_count", "type": "int" }
+      ],
+      "deploy": {
+        "local": {
+          "class_name": "IkeaLight",
+          "module": "ikea_elements"
+        }
+      }
+    },
+    {
+      "name": "Inspect",
+      "input": [],
+      "output": [
+        { "name": "action", "type": "str" },
+        { "name": "name", "type": "str" },
+        { "name": "id", "type": "str" },
+        { "name": "kind", "type": "str" },
+        { "name": "reachable", "type": "bool" },
+        { "name": "on", "type": "bool" },
+        { "name": "brightness", "type": "int" },
+        { "name": "hue", "type": "float" },
+        { "name": "saturation", "type": "float" },
+        { "name": "kelvin", "type": "int" },
+        { "name": "device_count", "type": "int" }
+      ],
+      "parameters": {
+        "enable":  true,
+        "inspect": "(action name on brightness device_count)",
+        "target":  "log"
+      },
+      "deploy": {
+        "local": { "module": "aiko_services.elements.observe.elements" }
+      }
+    }
+  ]
+}

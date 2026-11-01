@@ -348,6 +348,54 @@ def listen_cmd(
     listen(raw=raw, name=name, device_id=device_id)
 
 
+@cli.command(
+    "pipeline",
+    help='One-shot (IkeaLight Inspect) Frame, e.g. -fd "(action: on name: KAJPLATS)"',
+)
+@click.option(
+    "--frame",
+    "-fd",
+    "frame_data",
+    required=True,
+    help='Frame data, e.g. "(action: on name: KAJPLATS)"',
+)
+@click.option(
+    "--mqtt",
+    is_flag=True,
+    help="Require MQTT (Dashboard); default is local one-shot exit",
+)
+def pipeline_cmd(frame_data: str, mqtt: bool) -> None:
+    from ikea_elements import run_lights_pipeline
+
+    try:
+        out = run_lights_pipeline(frame_data, mqtt=mqtt)
+    except SystemExit:
+        raise
+    except Exception as exc:
+        raise SystemExit(str(exc)) from exc
+    if "diagnostic" in out and out.get("action") is None:
+        raise SystemExit(out["diagnostic"])
+    if out.get("action") == "discover":
+        click.echo(f"Discover: {out.get('device_count', 0)} device(s)")
+        return
+    if out.get("name"):
+        print_row(
+            {
+                "name": out.get("name"),
+                "id": out.get("id"),
+                "kind": out.get("kind"),
+                "reachable": out.get("reachable"),
+                "on": out.get("on"),
+                "brightness": out.get("brightness"),
+                "hue": out.get("hue"),
+                "saturation": out.get("saturation"),
+                "kelvin": out.get("kelvin"),
+                "battery": None,
+            },
+        )
+        return
+    click.echo(str(out))
+
 
 def main() -> None:
     cli()
