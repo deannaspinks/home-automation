@@ -1,4 +1,19 @@
-# IKEA lights
+# Home automation system
+
+Home automation system is built on the Aiko Services framework
+(github.com/geekscape/aiko_services) and follows its Design
+Principles: constitution/p_00_DesignPrinciples.md in that repository.
+
+## Rules for every coding session
+
+- Read the Design Principles before designing anything. When you make
+  a design decision, say which principle (P-number) guided it.
+- Prefer building a Pipeline of PipelineElements. Reuse existing
+  elements from framework/src/aiko_services/elements/ before writing
+  new ones. Learn from framework/src/aiko_services/examples/pipeline/.
+- Never make a method return a value across the network. Never use
+  async/await with the framework. Never hard-code addresses or topics.
+- Always write "Aiko Services" in full. Name ReadMe files "ReadMe.md".
 
 ## Style
 
