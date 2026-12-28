@@ -299,6 +299,9 @@ class ActorMockTest(unittest.TestCase):
         self.assertIsNone(actor.on("LAMP"))
         self.assertIsNone(actor.discover("light"))
         self.assertIsNone(actor.refresh("LAMP"))
+        remote_actor = create_actor(hub=demo_hub())
+        self.assertIsNone(remote_actor.press(name="STYRBAR"))
+        self.assertIsNone(remote_actor.dial(40, name="BILRESA"))
 
     def test_service_filter_matches_actor_name(self) -> None:
         filt = service_filter()
@@ -367,6 +370,131 @@ class ActorMockTest(unittest.TestCase):
         actor.listen()
         self.assertFalse(actor.share["listening"])
         self.assertIsNone(actor.share["event"])
+
+
+def _kajplats_state(hub: MockHub) -> tuple[Any, ...]:
+    lamp = next(light for light in hub.get_lights() if light.attributes.custom_name == "KAJPLATS")
+    attrs = lamp.attributes
+    return (
+        attrs.is_on,
+        attrs.light_level,
+        attrs.color_hue,
+        attrs.color_saturation,
+        attrs.color_temperature,
+    )
+
+
+class RecordingHub:
+    """Stand-in for a real DIRIGERA hub. Records whether press or dial touched it."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def get_lights(self) -> list[Any]:
+        self.calls.append("get_lights")
+        return []
+
+    def get_controllers(self) -> list[Any]:
+        self.calls.append("get_controllers")
+        return []
+
+    def create_event_listener(self, *_args: Any, **_kwargs: Any) -> None:
+        self.calls.append("create_event_listener")
+
+    def stop_event_listener(self) -> None:
+        self.calls.append("stop_event_listener")
+
+
+class ActorMockRemoteCommandTest(unittest.TestCase):
+    def test_mock_press_updates_event_and_leaves_kajplats(self) -> None:
+        hub = demo_hub()
+        actor = create_actor(hub=hub)
+        before = _kajplats_state(hub)
+        self.assertIsNone(actor.press(name="STYRBAR", click="singlePress"))
+        event = actor.share["event"]
+        self.assertEqual(event["name"], "STYRBAR")
+        self.assertEqual(event["type"], "remotePressEvent")
+        self.assertEqual(event["click"], "singlePress")
+        self.assertEqual(event["id"], "remote-styrbar_1")
+        self.assertNotIn("button", event)
+        self.assertEqual(_kajplats_state(hub), before)
+        self.assertIsNone(actor.share["device"])
+
+    def test_mock_press_keeps_styrbar_button_off_the_event(self) -> None:
+        hub = demo_hub()
+        actor = create_actor(hub=hub)
+        self.assertIsNone(
+            actor.press(name="STYRBAR", click="singlePress", button="on"),
+        )
+        event = actor.share["event"]
+        self.assertEqual(event["id"], "remote-styrbar_1")
+        self.assertEqual(event["click"], "singlePress")
+        self.assertNotIn("button", event)
+
+    def test_listen_still_observes_mock_press(self) -> None:
+        hub = MockHub(remotes=[MockRemote(device_id="remote-styrbar", name="STYRBAR")])
+        actor = create_actor(hub=hub)
+        actor.press(name="STYRBAR", click="doublePress")
+        self.assertEqual(actor.share["event"]["click"], "doublePress")
+
+        def deliver(_topic: Any, command: str, args: list[Any], **_kwargs: Any) -> None:
+            getattr(actor, command)(*args)
+
+        with patch.object(actor, "_post_message", side_effect=deliver):
+            actor.listen("STYRBAR")
+            for _ in range(50):
+                if not actor.share["listening"] and actor.share["event"] is not None:
+                    break
+                time.sleep(0.02)
+
+        self.assertEqual(actor.share["event"]["name"], "STYRBAR")
+        self.assertEqual(actor.share["event"]["click"], "doublePress")
+
+    def test_mock_dial_updates_event_and_leaves_kajplats(self) -> None:
+        hub = demo_hub()
+        actor = create_actor(hub=hub)
+        before = _kajplats_state(hub)
+        queued_before = list(hub._messages)
+        self.assertIsNone(actor.dial(40, name="BILRESA"))
+        event = actor.share["event"]
+        self.assertEqual(
+            event,
+            {
+                "name": "BILRESA",
+                "type": "dialTurn",
+                "id": "remote-bilresa",
+                "click": "brightness 40",
+            },
+        )
+        self.assertEqual(_kajplats_state(hub), before)
+        self.assertEqual(hub._messages, queued_before)
+        self.assertIsNone(actor.share["device"])
+
+    def test_press_on_light_changes_nothing(self) -> None:
+        hub = demo_hub()
+        actor = create_actor(hub=hub)
+        before = _kajplats_state(hub)
+        actor.press(name="KAJPLATS", click="singlePress")
+        self.assertIsNone(actor.share["event"])
+        self.assertEqual(_kajplats_state(hub), before)
+
+    def test_dial_on_styrbar_changes_nothing(self) -> None:
+        hub = demo_hub()
+        actor = create_actor(hub=hub)
+        before = _kajplats_state(hub)
+        actor.dial(40, name="STYRBAR")
+        self.assertIsNone(actor.share["event"])
+        self.assertEqual(_kajplats_state(hub), before)
+
+    def test_press_and_dial_reject_real_hub(self) -> None:
+        hub = RecordingHub()
+        actor = create_actor(hub=hub)
+        with patch.dict("os.environ", {"IKEA_MOCK": ""}, clear=False):
+            self.assertIsNone(actor.press(name="STYRBAR", click="singlePress"))
+            self.assertIsNone(actor.dial(40, name="BILRESA"))
+        self.assertEqual(hub.calls, [])
+        self.assertIsNone(actor.share["event"])
+        self.assertIsNone(actor.share["device"])
 
 
 class CliActorFlagTest(unittest.TestCase):
