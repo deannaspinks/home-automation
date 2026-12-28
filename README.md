@@ -25,7 +25,7 @@ generate-token 192.168.0.130
 
 3. Copy `.env.example` to `.env` and set `DIRIGERA_IP` and `DIRIGERA_TOKEN`.
 
-To run without a hub, set `IKEA_MOCK=1`. That uses an in-memory KAJPLATS lamp plus STYRBAR and BILRESA remotes. State lasts for one process; `listen` prints three canned STYRBAR presses (BILRESA stays quiet, like a dial).
+To run without a hub, set `IKEA_MOCK=1`. That uses an in-memory hub with KAJPLATS plus the Meeting room, Workshop, and Studio lamps, and STYRBAR and BILRESA remotes. State lasts for one process; `listen` prints three canned STYRBAR presses (BILRESA stays quiet, like a dial).
 
 ## Usage
 

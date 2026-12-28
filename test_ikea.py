@@ -47,19 +47,25 @@ class DiscoverMockTest(unittest.TestCase):
     def test_discover_lists_light_and_remotes(self) -> None:
         rows = discover(hub=demo_hub())
         names = [row["name"] for row in rows]
-        self.assertEqual(names, ["KAJPLATS", "STYRBAR", "BILRESA"])
+        self.assertEqual(
+            names,
+            ["KAJPLATS", "Meeting room", "Workshop", "Studio", "STYRBAR", "BILRESA"],
+        )
         light = rows[0]
         self.assertEqual(light["kind"], "light")
         self.assertFalse(light["on"])
         self.assertEqual(light["hue"], 60.0)
-        styrbar = rows[1]
+        styrbar = rows[4]
         self.assertEqual(styrbar["kind"], "remote")
         self.assertEqual(styrbar["battery"], 87)
 
     def test_discover_kind_filter(self) -> None:
         lights = discover(kind="light", hub=demo_hub())
         remotes = discover(kind="remote", hub=demo_hub())
-        self.assertEqual([row["name"] for row in lights], ["KAJPLATS"])
+        self.assertEqual(
+            [row["name"] for row in lights],
+            ["KAJPLATS", "Meeting room", "Workshop", "Studio"],
+        )
         self.assertEqual([row["name"] for row in remotes], ["STYRBAR", "BILRESA"])
 
     def test_find_by_name_and_id(self) -> None:
@@ -78,6 +84,30 @@ class DiscoverMockTest(unittest.TestCase):
     def test_find_unknown_name(self) -> None:
         with self.assertRaises(DeviceNotFoundError):
             find(demo_hub(), name="NOPE")
+
+    def test_demo_room_lamps_have_independent_defaults(self) -> None:
+        hub = demo_hub()
+        lights = {row["name"]: row for row in discover(kind="light", hub=hub)}
+        kajplats = lights["KAJPLATS"]
+        self.assertEqual(kajplats["id"], "light-kajplats")
+        self.assertFalse(kajplats["on"])
+        self.assertEqual(kajplats["brightness"], 80)
+        self.assertEqual(kajplats["kelvin"], 4000)
+        meeting = lights["Meeting room"]
+        self.assertEqual(meeting["id"], "light-meeting")
+        self.assertFalse(meeting["on"])
+        self.assertEqual(meeting["brightness"], 80)
+        self.assertEqual(meeting["kelvin"], 4000)
+        workshop = lights["Workshop"]
+        self.assertEqual(workshop["id"], "light-workshop")
+        self.assertTrue(workshop["on"])
+        self.assertEqual(workshop["brightness"], 18)
+        self.assertEqual(workshop["kelvin"], 4000)
+        studio = lights["Studio"]
+        self.assertEqual(studio["id"], "light-studio")
+        self.assertTrue(studio["on"])
+        self.assertEqual(studio["brightness"], 80)
+        self.assertEqual(studio["kelvin"], 2700)
 
     def test_find_empty_hub(self) -> None:
         with self.assertRaises(DeviceNotFoundError):
@@ -118,14 +148,47 @@ class ControlMockTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             control("dim", brightness=0, name="LAMP", hub=hub)
 
+    def test_demo_lamps_are_independently_controllable(self) -> None:
+        hub = demo_hub()
+        before = {row["name"]: row for row in discover(kind="light", hub=hub)}
+        control("on", name="Meeting room", hub=hub)
+        control("dim", brightness=40, name="Workshop", hub=hub)
+        after = {row["name"]: row for row in discover(kind="light", hub=hub)}
+        self.assertTrue(after["Meeting room"]["on"])
+        self.assertEqual(after["Workshop"]["brightness"], 40)
+        for name in ("KAJPLATS", "Studio"):
+            self.assertEqual(after[name]["on"], before[name]["on"])
+            self.assertEqual(after[name]["brightness"], before[name]["brightness"])
+            self.assertEqual(after[name]["kelvin"], before[name]["kelvin"])
+        self.assertFalse(after["KAJPLATS"]["on"])
+        self.assertTrue(after["Studio"]["on"])
+        self.assertEqual(
+            after["Meeting room"]["brightness"],
+            before["Meeting room"]["brightness"],
+        )
+        self.assertEqual(after["Workshop"]["on"], before["Workshop"]["on"])
+
 
 class StatusListenMockTest(unittest.TestCase):
     def test_status_reads_current_light_and_remote(self) -> None:
         hub = demo_hub()
         light = status(name="KAJPLATS", hub=hub)
         self.assertEqual(light["kind"], "light")
+        studio = status(name="Studio", hub=hub)
+        self.assertTrue(studio["on"])
+        self.assertEqual(studio["kelvin"], 2700)
         remote = status(name="STYRBAR", hub=hub)
         self.assertEqual(remote["battery"], 87)
+
+    def test_demo_listen_prints_canned_styrbar_presses(self) -> None:
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            listen(hub=demo_hub())
+        out = buf.getvalue()
+        self.assertIn("STYRBAR", out)
+        self.assertIn("singlePress", out)
+        self.assertIn("doublePress", out)
+        self.assertIn("longPress", out)
 
     def test_listen_prints_queued_presses(self) -> None:
         hub = MockHub(remotes=[MockRemote(device_id="remote-styrbar", name="STYRBAR")])
@@ -219,7 +282,10 @@ class ActorMockTest(unittest.TestCase):
         actor = create_actor(hub=demo_hub())
         actor.discover()
         names = [row["name"] for row in actor.share["devices"]]
-        self.assertEqual(names, ["KAJPLATS", "STYRBAR", "BILRESA"])
+        self.assertEqual(
+            names,
+            ["KAJPLATS", "Meeting room", "Workshop", "Studio", "STYRBAR", "BILRESA"],
+        )
 
     def test_refresh_publishes_current_state(self) -> None:
         actor = create_actor(hub=demo_hub())
@@ -249,6 +315,7 @@ class ActorMockTest(unittest.TestCase):
             patch("ikea_actor.aiko.do_command") as do_command,
             patch("ikea_actor.aiko.process.run") as process_run,
         ):
+
             def capture(interface, filt, command_handler, terminate=False):
                 self.assertIs(interface, IkeaLights)
                 self.assertEqual(filt.name, ACTOR_NAME)
@@ -433,7 +500,7 @@ class PipelineMockTest(unittest.TestCase):
         with patch.dict("os.environ", {"IKEA_MOCK": "1"}, clear=False):
             out = run_lights_pipeline("(action: discover)")
         self.assertEqual(out.get("action"), "discover")
-        self.assertEqual(out.get("device_count"), 3)
+        self.assertEqual(out.get("device_count"), 6)
 
     def test_pipeline_cli_invokes_runner(self) -> None:
         from click.testing import CliRunner

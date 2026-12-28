@@ -55,4 +55,4 @@ Target with `name=` or `device_id=`. If neither is given, the unique device on t
 - Remotes are inputs. DIRIGERA does not turn them on/off like a lamp; button presses arrive as websocket `remotePressEvent` (`clickPattern`: `singlePress` / `doublePress` / `longPress`). Many remotes use the same pattern for every physical button (`{id}_1`); this spike reports what the hub sends.
 - A dial / scroll wheel (BILRESA E2490 and similar `genericSwitch`) does not emit DIRIGERA websocket events. The hub may still dim a bound lamp; `listen` will stay quiet. `listen --raw` dumps every message so you can see that nothing arrived.
 
-`DIRIGERA_IP` and `DIRIGERA_TOKEN` come from the environment (see `.env.example`). `IKEA_MOCK=1` skips the hub and uses `MockHub.demo()`.
+`DIRIGERA_IP` and `DIRIGERA_TOKEN` come from the environment (see `.env.example`). `IKEA_MOCK=1` skips the hub and uses `MockHub.demo()`, which holds KAJPLATS plus the Meeting room, Workshop, and Studio lamps, and STYRBAR and BILRESA remotes.
