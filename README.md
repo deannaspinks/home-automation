@@ -27,6 +27,8 @@ generate-token 192.168.0.130
 
 To run without a hub, set `IKEA_MOCK=1`. That uses an in-memory hub with KAJPLATS plus the Meeting room, Workshop, and Studio lamps, and STYRBAR and BILRESA remotes. State lasts for one process; `listen` prints three canned STYRBAR presses (BILRESA stays quiet, like a dial).
 
+When the actor is using that mock hub, a client can simulate a STYRBAR or BILRESA press, and a BILRESA dial turn. Those commands publish share `event`. Remotes remain inputs: they still do not control lamps, and a real DIRIGERA hub still cannot be asked to press a remote.
+
 ## Usage
 
 ```bash
