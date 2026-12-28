@@ -130,7 +130,12 @@ class MockRemote(Remote):
 
 
 class MockHub(Hub):
-    """Holds mock lights and remotes. ``press`` queues websocket-shaped messages for ``listen``."""
+    """Holds mock lights and remotes.
+
+    ``press`` queues websocket-shaped messages for ``listen``.
+    ``dial`` builds a mock share event. Real BILRESA dials emit no DIRIGERA
+    websocket events, so ``dial`` does not queue a hub message.
+    """
 
     def __init__(
         self,
@@ -147,12 +152,31 @@ class MockHub(Hub):
     def get_controllers(self) -> list[Remote]:
         return list(self._remotes)
 
-    def press(self, remote_id: str, click_pattern: str = "singlePress") -> None:
+    def press(self, remote_id: str, click_pattern: str = "singlePress") -> str:
+        # STYRBAR often reports the same {id}_1 pattern for every button:
+        # https://github.com/sanjoyg/dirigera_platform/issues/177
         payload = {
             "type": "remotePressEvent",
             "data": {"id": f"{remote_id}_1", "clickPattern": click_pattern},
         }
-        self._messages.append(json.dumps(payload))
+        message = json.dumps(payload)
+        self._messages.append(message)
+        return message
+
+    def dial(self, remote_id: str, brightness: int) -> dict[str, Any]:
+        # A BILRESA dial does not emit websocket events:
+        # https://github.com/sanjoyg/dirigera_platform/issues/172
+        name = remote_id
+        for remote in self._remotes:
+            if remote.id == remote_id:
+                name = remote.attributes.custom_name or remote_id
+                break
+        return {
+            "name": name,
+            "type": "dialTurn",
+            "id": remote_id,
+            "click": f"brightness {brightness}",
+        }
 
     def create_event_listener(
         self,
