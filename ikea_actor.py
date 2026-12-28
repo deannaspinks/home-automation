@@ -9,7 +9,14 @@ from typing import Any
 
 import aiko_services as aiko
 from control import control
-from discover import DeviceNotFoundError, connect, discover as list_snapshots
+from discover import (
+    AmbiguousDeviceError,
+    DeviceNotFoundError,
+    connect,
+    discover as list_snapshots,
+    find,
+)
+from mocks import MockHub
 from status import (
     parse_hub_message,
     remote_names_by_id,
@@ -19,6 +26,8 @@ from status import (
 
 ACTOR_NAME = "ikea_lights"
 PROTOCOL = f"{aiko.SERVICE_PROTOCOL_AIKO}/ikea_lights:0"
+_CLICKS = frozenset({"singlePress", "doublePress", "longPress"})
+_STYRBAR_BUTTONS = frozenset({"on", "off", "left", "right"})
 
 
 def service_filter() -> aiko.ServiceFilter:
@@ -111,6 +120,23 @@ class IkeaLights(aiko.Actor):
 
     @abstractmethod
     def stop_listen(self) -> None: ...
+
+    @abstractmethod
+    def press(
+        self,
+        name: Any = "nil",
+        device_id: Any = "nil",
+        click: Any = "singlePress",
+        button: Any = "nil",
+    ) -> None: ...
+
+    @abstractmethod
+    def dial(
+        self,
+        brightness: Any,
+        name: Any = "nil",
+        device_id: Any = "nil",
+    ) -> None: ...
 
 
 class IkeaLightsImpl(IkeaLights):
@@ -269,6 +295,68 @@ class IkeaLightsImpl(IkeaLights):
         self.hub.stop_event_listener()
         self.logger.info("listen: stop requested")
 
+    def press(
+        self,
+        name: Any = "nil",
+        device_id: Any = "nil",
+        click: Any = "singlePress",
+        button: Any = "nil",
+    ) -> None:
+        hub = self._mock_hub("press")
+        if hub is None:
+            return
+        click_value = _optional(click) or "singlePress"
+        if click_value not in _CLICKS:
+            self.logger.error(
+                "press: click must be singlePress, doublePress, or longPress",
+            )
+            return
+        remote = self._remote_target("press", name=name, device_id=device_id)
+        if remote is None:
+            return
+        button_value = _optional(button)
+        if button_value is not None:
+            if button_value not in _STYRBAR_BUTTONS:
+                self.logger.error("press: button must be on, off, left, or right")
+                return
+            if _remote_model(remote) != "STYRBAR":
+                self.logger.error("press: button is only valid for STYRBAR")
+                return
+        message = hub.press(remote.id, str(click_value))
+        names_by_id = {
+            remote.id: remote.attributes.custom_name or remote.id,
+        }
+        event = parse_hub_message(message, names_by_id)
+        if event is None:
+            self.logger.error("press: mock hub produced no remotePressEvent")
+            return
+        self._on_remote_event(event)
+
+    def dial(
+        self,
+        brightness: Any,
+        name: Any = "nil",
+        device_id: Any = "nil",
+    ) -> None:
+        hub = self._mock_hub("dial")
+        if hub is None:
+            return
+        try:
+            level = _number(brightness, int)
+        except (TypeError, ValueError):
+            self.logger.error("dial: brightness must be an integer from 1 to 100")
+            return
+        if not isinstance(level, int) or isinstance(level, bool) or not 1 <= level <= 100:
+            self.logger.error("dial: brightness must be an integer from 1 to 100")
+            return
+        remote = self._remote_target("dial", name=name, device_id=device_id)
+        if remote is None:
+            return
+        if _remote_model(remote) != "BILRESA":
+            self.logger.error("dial: only BILRESA accepts a dial turn")
+            return
+        self._on_remote_event(hub.dial(remote.id, level))
+
     def _on_remote_event(self, event: dict[str, Any]) -> None:
         self.ec_producer.update("event", event)
         if "raw" in event:
@@ -285,6 +373,31 @@ class IkeaLightsImpl(IkeaLights):
         self.ec_producer.update("listening", False)
         self.logger.info("listen: stopped")
 
+    def _mock_hub(self, command: str) -> MockHub | None:
+        if isinstance(self.hub, MockHub):
+            return self.hub
+        self.logger.error(
+            f"{command}: allowed only on the mock hub. "
+            "Remotes are inputs and cannot be pressed through DIRIGERA.",
+        )
+        return None
+
+    def _remote_target(self, command: str, *, name: Any, device_id: Any) -> Any | None:
+        try:
+            device, kind = find(
+                self.hub,
+                name=_optional(name),
+                device_id=_optional(device_id),
+            )
+        except (DeviceNotFoundError, AmbiguousDeviceError) as exc:
+            self.logger.error(f"{command}: {exc}")
+            return None
+        if kind != "remote":
+            label = device.attributes.custom_name or device.id
+            self.logger.error(f"{command}: {label} is a light. Remotes are inputs.")
+            return None
+        return device
+
     def _act(self, action: str, *, name: Any, device_id: Any, **options: Any) -> None:
         kwargs = {key: value for key, value in options.items() if value is not None}
         row = control(
@@ -299,6 +412,13 @@ class IkeaLightsImpl(IkeaLights):
     def _publish(self, row: dict[str, Any]) -> None:
         self.ec_producer.update("device", row)
         self.logger.info(f"{row.get('kind', 'device')}: {row.get('name')}")
+
+
+def _remote_model(remote: Any) -> str:
+    model = getattr(remote.attributes, "model", "") or ""
+    if model:
+        return str(model).upper()
+    return str(remote.attributes.custom_name or remote.id).upper()
 
 
 def create_actor(*, hub: Any | None = None) -> IkeaLights:

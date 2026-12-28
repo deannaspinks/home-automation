@@ -56,3 +56,58 @@ Target with `name=` or `device_id=`. If neither is given, the unique device on t
 - A dial / scroll wheel (BILRESA E2490 and similar `genericSwitch`) does not emit DIRIGERA websocket events. The hub may still dim a bound lamp; `listen` will stay quiet. `listen --raw` dumps every message so you can see that nothing arrived.
 
 `DIRIGERA_IP` and `DIRIGERA_TOKEN` come from the environment (see `.env.example`). `IKEA_MOCK=1` skips the hub and uses `MockHub.demo()`, which holds KAJPLATS plus the Meeting room, Workshop, and Studio lamps, and STYRBAR and BILRESA remotes.
+
+When `IkeaLights` is using that mock hub, `press` can simulate a STYRBAR or BILRESA click, and `dial` can simulate a BILRESA turn. Both commands return `None` (P1). A client confirms by watching share `event` (P3). Remotes still do not control lamps. `press` queues the same `{id}_1` `remotePressEvent` that `listen` already understands. `dial` publishes a mock share event only: real BILRESA dials do not emit DIRIGERA websocket events. A caller that wants a lamp dimmed sends `dim` separately. On a real hub both commands log an error and leave lamp and event state unchanged.
+
+## Mock remote commands
+
+### Contracts
+
+- `press(name="nil", device_id="nil", click="singlePress", button="nil")` and `dial(brightness, name="nil", device_id="nil")` are one-way Actor methods. They return `None`.
+- They run only when the actor hub is `MockHub`.
+- `press` targets a remote, accepts `singlePress`, `doublePress`, or `longPress`, and accepts `button` (`on`, `off`, `left`, `right`) only for STYRBAR. The mock websocket payload stays `{id}_1` with `clickPattern`. `button` is not added to that payload.
+- `dial` targets BILRESA and accepts brightness 1 to 100. Share `event` is `{"name": "BILRESA", "type": "dialTurn", "id": "<remote-id>", "click": "brightness <n>"}`.
+- Neither command writes lamp state or share `device`.
+- Confirmation is observation of share `event`.
+
+### State
+
+```mermaid
+stateDiagram-v2
+    [*] --> Idle
+    Idle --> EventPublished: mock press or dial succeeds
+    Idle --> Idle: real hub, light target, STYRBAR dial, or invalid input
+    EventPublished --> EventPublished: later mock press or dial
+    EventPublished --> Idle: listen starts and clears event
+```
+
+Lamp state is outside this machine. Mock press and dial leave it unchanged.
+
+### Sequence
+
+```mermaid
+sequenceDiagram
+    participant Client
+    participant IkeaLights
+    participant MockHub
+    participant Share as share event
+    Client->>IkeaLights: press(name=STYRBAR, click=singlePress)
+    IkeaLights->>MockHub: press(remote-styrbar, singlePress)
+    MockHub-->>IkeaLights: remotePressEvent JSON
+    IkeaLights->>Share: parsed event
+    Client->>Share: observe event
+    Client->>IkeaLights: dial(40, name=BILRESA)
+    IkeaLights->>MockHub: dial(remote-bilresa, 40)
+    MockHub-->>IkeaLights: dialTurn share event
+    IkeaLights->>Share: dialTurn event
+    Client->>Share: observe event
+```
+
+### CRC cards
+
+| Class | Responsibilities | Collaborators |
+| --- | --- | --- |
+| `IkeaLights` | Declare mock `press` and `dial` as one-way commands | `IkeaLightsImpl` |
+| `IkeaLightsImpl` | Reject a real hub, a light, or a non-BILRESA dial; publish share `event`; leave lamps alone | `MockHub`, `find`, `parse_hub_message` |
+| `MockHub` | Queue `{id}_1` press messages for `listen`; build a dial share event without a websocket message | `MockRemote` |
+| `MockRemote` | Hold remote identity, name, and model | `MockHub` |
