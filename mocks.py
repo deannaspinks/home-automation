@@ -172,7 +172,30 @@ class MockHub(Hub):
 
     @classmethod
     def demo(cls) -> MockHub:
-        light = MockLight(device_id="light-kajplats", name="KAJPLATS")
+        lights = [
+            MockLight(device_id="light-kajplats", name="KAJPLATS"),
+            MockLight(
+                device_id="light-meeting",
+                name="Meeting room",
+                is_on=False,
+                brightness=80,
+                kelvin=4000,
+            ),
+            MockLight(
+                device_id="light-workshop",
+                name="Workshop",
+                is_on=True,
+                brightness=18,
+                kelvin=4000,
+            ),
+            MockLight(
+                device_id="light-studio",
+                name="Studio",
+                is_on=True,
+                brightness=80,
+                kelvin=2700,
+            ),
+        ]
         styrbar = MockRemote(device_id="remote-styrbar", name="STYRBAR", battery=87)
         bilresa = MockRemote(
             device_id="remote-bilresa",
@@ -180,7 +203,7 @@ class MockHub(Hub):
             model="BILRESA",
             battery=50,
         )
-        hub = cls(lights=[light], remotes=[styrbar, bilresa])
+        hub = cls(lights=lights, remotes=[styrbar, bilresa])
         hub.press(styrbar.id, "singlePress")
         hub.press(styrbar.id, "doublePress")
         hub.press(styrbar.id, "longPress")
