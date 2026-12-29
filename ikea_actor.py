@@ -8,10 +8,11 @@ from threading import Thread
 from typing import Any
 
 import aiko_services as aiko
-from control import control
+from control import UnsupportedError, control
 from discover import (
     AmbiguousDeviceError,
     DeviceNotFoundError,
+    HubError,
     connect,
     discover as list_snapshots,
     find,
@@ -57,6 +58,40 @@ def _number(value: Any, converter: type) -> Any:
     if optional is None:
         return None
     return converter(optional)
+
+
+_ERROR_LIMIT = 120
+_HUB_ERRORS = (
+    AmbiguousDeviceError,
+    DeviceNotFoundError,
+    HubError,
+    UnsupportedError,
+    OSError,
+    ValueError,
+)
+
+
+def share_key(device_id: Any) -> str:
+    """Share paths split on '.', so a device id cannot keep that character."""
+    return str(device_id).replace(".", "_")
+
+
+def house_from_rows(
+    rows: list[dict[str, Any]],
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    lights: dict[str, dict[str, Any]] = {}
+    remotes: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        device_id = row.get("id")
+        if not device_id:
+            continue
+        key = share_key(device_id)
+        kind = row.get("kind")
+        if kind == "light":
+            lights[key] = row
+        elif kind == "remote":
+            remotes[key] = row
+    return lights, remotes
 
 
 class IkeaLights(aiko.Actor):
@@ -147,21 +182,40 @@ class IkeaLightsImpl(IkeaLights):
         self._listen_thread: Thread | None = None
         self.ec_producer.update("device", None)
         self.ec_producer.update("devices", [])
+        self.ec_producer.update("lights", {})
+        self.ec_producer.update("remotes", {})
         self.ec_producer.update("listening", False)
         self.ec_producer.update("event", None)
+        self.ec_producer.update("last_error", "-")
+        # Observation is subscription (P3): publish the house before any client asks.
+        self.discover()
 
     def discover(self, kind: Any = "nil") -> None:
-        rows = list_snapshots(kind=_optional(kind), hub=self.hub)
-        self.ec_producer.update("devices", rows)
+        try:
+            rows = list_snapshots(hub=self.hub)
+        except _HUB_ERRORS as exc:
+            self._fail("discover", exc)
+            return
+        kind_name = _optional(kind)
+        shown = [row for row in rows if row.get("kind") == kind_name] if kind_name else rows
+        lights, remotes = house_from_rows(rows)
+        self.ec_producer.update("devices", shown)
+        self.ec_producer.update("lights", lights)
+        self.ec_producer.update("remotes", remotes)
+        self.ec_producer.update("last_error", "-")
+        self.logger.info(f"discover: {len(rows)} device(s)")
 
     def refresh(self, name: Any = "nil", device_id: Any = "nil") -> None:
-        self._publish(
-            read_status(
+        try:
+            row = read_status(
                 name=_optional(name),
                 device_id=_optional(device_id),
                 hub=self.hub,
-            ),
-        )
+            )
+        except _HUB_ERRORS as exc:
+            self._fail("refresh", exc)
+            return
+        self._publish(row)
 
     def on(
         self,
@@ -247,7 +301,7 @@ class IkeaLightsImpl(IkeaLights):
                 device_id=target_id,
             )
         except DeviceNotFoundError as exc:
-            self.logger.error(f"listen: {exc}")
+            self._fail("listen", exc)
             return
         names_by_id = remote_names_by_id(remotes)
         self.ec_producer.update("event", None)
@@ -366,7 +420,7 @@ class IkeaLightsImpl(IkeaLights):
         self.logger.info(f"event: {event.get('name')} {detail}")
 
     def _on_listen_error(self, error: str) -> None:
-        self.logger.error(f"listen: {error}")
+        self._fail("listen", error)
 
     def _on_listen_stopped(self) -> None:
         self._listen_thread = None
@@ -400,18 +454,36 @@ class IkeaLightsImpl(IkeaLights):
 
     def _act(self, action: str, *, name: Any, device_id: Any, **options: Any) -> None:
         kwargs = {key: value for key, value in options.items() if value is not None}
-        row = control(
-            action,
-            name=_optional(name),
-            device_id=_optional(device_id),
-            hub=self.hub,
-            **kwargs,
-        )
+        try:
+            row = control(
+                action,
+                name=_optional(name),
+                device_id=_optional(device_id),
+                hub=self.hub,
+                **kwargs,
+            )
+        except _HUB_ERRORS as exc:
+            self._fail(action, exc)
+            return
         self._publish(row)
 
     def _publish(self, row: dict[str, Any]) -> None:
         self.ec_producer.update("device", row)
+        device_id = row.get("id")
+        kind = row.get("kind")
+        if device_id:
+            key = share_key(device_id)
+            if kind == "light":
+                self.ec_producer.update(f"lights.{key}", row)
+            elif kind == "remote":
+                self.ec_producer.update(f"remotes.{key}", row)
+        self.ec_producer.update("last_error", "-")
         self.logger.info(f"{row.get('kind', 'device')}: {row.get('name')}")
+
+    def _fail(self, where: str, error: Any) -> None:
+        message = f"{where}: {error}"[:_ERROR_LIMIT]
+        self.ec_producer.update("last_error", message)
+        self.logger.error(message)
 
 
 def _remote_model(remote: Any) -> str:

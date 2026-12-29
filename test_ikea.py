@@ -253,6 +253,22 @@ class ActorMockTest(unittest.TestCase):
         actor = create_actor(hub=demo_hub())
         self.assertIsInstance(actor, IkeaLights)
 
+    def test_start_publishes_the_house(self) -> None:
+        actor = create_actor(hub=demo_hub())
+        names = [row["name"] for row in actor.share["devices"]]
+        self.assertEqual(
+            names,
+            ["KAJPLATS", "Meeting room", "Workshop", "Studio", "STYRBAR", "BILRESA"],
+        )
+        self.assertEqual(
+            set(actor.share["lights"]),
+            {"light-kajplats", "light-meeting", "light-workshop", "light-studio"},
+        )
+        self.assertEqual(actor.share["lights"]["light-meeting"]["name"], "Meeting room")
+        self.assertEqual(set(actor.share["remotes"]), {"remote-styrbar", "remote-bilresa"})
+        self.assertEqual(actor.share["last_error"], "-")
+        self.assertIsNone(actor.share["device"])
+
     def test_on_publishes_snapshot_to_share(self) -> None:
         hub = MockHub(lights=[MockLight(device_id="1", name="KAJPLATS", is_on=False)])
         actor = create_actor(hub=hub)
@@ -262,6 +278,8 @@ class ActorMockTest(unittest.TestCase):
         self.assertEqual(row["name"], "KAJPLATS")
         self.assertEqual(row["hue"], 60.0)
         self.assertEqual(row["brightness"], 80)
+        self.assertTrue(actor.share["lights"]["1"]["on"])
+        self.assertEqual(actor.share["lights"]["1"]["brightness"], 80)
 
     def test_off_toggle_colour_dim_white(self) -> None:
         hub = MockHub(lights=[MockLight(device_id="1", name="LAMP", is_on=True)])
@@ -286,6 +304,16 @@ class ActorMockTest(unittest.TestCase):
             names,
             ["KAJPLATS", "Meeting room", "Workshop", "Studio", "STYRBAR", "BILRESA"],
         )
+        self.assertIn("light-kajplats", actor.share["lights"])
+        self.assertIn("remote-styrbar", actor.share["remotes"])
+
+    def test_discover_kind_filters_devices_and_keeps_the_house(self) -> None:
+        actor = create_actor(hub=demo_hub())
+        actor.discover("light")
+        names = [row["name"] for row in actor.share["devices"]]
+        self.assertEqual(names, ["KAJPLATS", "Meeting room", "Workshop", "Studio"])
+        self.assertIn("remote-styrbar", actor.share["remotes"])
+        self.assertIn("light-studio", actor.share["lights"])
 
     def test_refresh_publishes_current_state(self) -> None:
         actor = create_actor(hub=demo_hub())
@@ -370,6 +398,12 @@ class ActorMockTest(unittest.TestCase):
         actor.listen()
         self.assertFalse(actor.share["listening"])
         self.assertIsNone(actor.share["event"])
+        self.assertIn("listen:", actor.share["last_error"])
+
+    def test_share_key_replaces_dots_in_device_ids(self) -> None:
+        from ikea_actor import share_key
+
+        self.assertEqual(share_key("hub.light.1"), "hub_light_1")
 
 
 def _kajplats_state(hub: MockHub) -> tuple[Any, ...]:
@@ -489,10 +523,11 @@ class ActorMockRemoteCommandTest(unittest.TestCase):
     def test_press_and_dial_reject_real_hub(self) -> None:
         hub = RecordingHub()
         actor = create_actor(hub=hub)
+        boot_calls = list(hub.calls)
         with patch.dict("os.environ", {"IKEA_MOCK": ""}, clear=False):
             self.assertIsNone(actor.press(name="STYRBAR", click="singlePress"))
             self.assertIsNone(actor.dial(40, name="BILRESA"))
-        self.assertEqual(hub.calls, [])
+        self.assertEqual(hub.calls, boot_calls)
         self.assertIsNone(actor.share["event"])
         self.assertIsNone(actor.share["device"])
 
