@@ -523,10 +523,11 @@ class ActorMockRemoteCommandTest(unittest.TestCase):
     def test_press_and_dial_reject_real_hub(self) -> None:
         hub = RecordingHub()
         actor = create_actor(hub=hub)
+        boot_calls = list(hub.calls)
         with patch.dict("os.environ", {"IKEA_MOCK": ""}, clear=False):
             self.assertIsNone(actor.press(name="STYRBAR", click="singlePress"))
             self.assertIsNone(actor.dial(40, name="BILRESA"))
-        self.assertEqual(hub.calls, [])
+        self.assertEqual(hub.calls, boot_calls)
         self.assertIsNone(actor.share["event"])
         self.assertIsNone(actor.share["device"])
 
