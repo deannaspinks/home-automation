@@ -55,6 +55,27 @@ IKEA_MOCK=1 python ikea.py on --name KAJPLATS
 IKEA_MOCK=1 python ikea.py listen --name STYRBAR
 ```
 
+## Dashboard
+
+The Actor snapshots the hub at start and publishes `lights` and `remotes`
+in Share. A read-only Aiko Services Dashboard page draws that house:
+
 ```bash
-python -m unittest test_ikea.py
+IKEA_MOCK=1 python ikea_actor.py
+```
+
+In another terminal, from this repository:
+
+```bash
+PYTHONPATH=. aiko_dashboard \
+    -p aiko_services.ide.tui.dashboard.plugins \
+    -p dashboard_plugin
+```
+
+Select `ikea_lights` and press `S`. `H` is page help. `D` returns to the
+Dashboard. The page sends no lamp commands. Design notes:
+`docs/ikea_lights_dashboard.md`.
+
+```bash
+python -m unittest test_ikea.py test_dashboard_plugin.py
 ```
